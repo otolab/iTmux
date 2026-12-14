@@ -274,7 +274,7 @@ def list():
     """List all managed projects."""
     async def _list():
         orchestrator = await get_orchestrator()
-        return orchestrator.list()
+        return await orchestrator.list_async()
 
     try:
         projects = asyncio.run(_list())

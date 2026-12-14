@@ -9,6 +9,26 @@ from itmux.models import WindowSize
 from itmux.exceptions import ITerm2Error, WindowCreationTimeoutError
 
 
+class TestTmuxWindowListing:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("output", ["0:@1\ncorrupt", "0:@1\n1:@1", "0:bad"])
+    async def test_invalid_listing_fails_instead_of_returning_partial_results(
+        self, mock_iterm2_connection, mock_iterm2_app, output
+    ):
+        bridge = ITerm2Bridge(mock_iterm2_connection, mock_iterm2_app)
+        conn = MagicMock()
+        conn.async_send_command = AsyncMock(return_value=output)
+        with pytest.raises(ITerm2Error):
+            await bridge.find_windows_by_tmux_session(conn)
+
+    @pytest.mark.asyncio
+    async def test_empty_listing_is_valid(self, mock_iterm2_connection, mock_iterm2_app):
+        bridge = ITerm2Bridge(mock_iterm2_connection, mock_iterm2_app)
+        conn = MagicMock()
+        conn.async_send_command = AsyncMock(return_value="")
+        assert await bridge.find_windows_by_tmux_session(conn) == []
+
+
 class TestFindWindowsByProject:
     """find_windows_by_project()のテスト."""
 

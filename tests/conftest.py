@@ -86,6 +86,7 @@ def mock_config_manager():
         name="test-project", tmux_windows=[WindowConfig(name="window1")]
     )
     config.list_projects.return_value = ["test-project"]
+    config.async_transaction.return_value.__aenter__.return_value = config
     return config
 
 
@@ -103,7 +104,7 @@ def mock_iterm2_bridge():
 def mock_subprocess():
     """subprocessのモック."""
     with patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0)
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
         yield mock_run
 
 
