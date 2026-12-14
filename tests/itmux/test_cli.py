@@ -24,10 +24,10 @@ class TestList:
 
         # orchestratorのモック
         mock_orchestrator = MagicMock()
-        mock_orchestrator.list.return_value = {
+        mock_orchestrator.list_async = AsyncMock(return_value={
             "project1": {"windows": ["editor", "server"], "count": 2},
             "project2": {"windows": ["main"], "count": 1},
-        }
+        })
 
         # get_orchestratorを非同期関数としてモック
         async def mock_get_orchestrator():
@@ -49,7 +49,7 @@ class TestList:
         runner = CliRunner()
 
         mock_orchestrator = MagicMock()
-        mock_orchestrator.list.return_value = {}
+        mock_orchestrator.list_async = AsyncMock(return_value={})
 
         async def mock_get_orchestrator():
             return mock_orchestrator
@@ -65,7 +65,7 @@ class TestList:
         runner = CliRunner()
 
         mock_orchestrator = MagicMock()
-        mock_orchestrator.list.side_effect = ConfigError("Invalid config")
+        mock_orchestrator.list_async = AsyncMock(side_effect=ConfigError("Invalid config"))
 
         async def mock_get_orchestrator():
             return mock_orchestrator
