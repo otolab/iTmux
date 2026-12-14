@@ -44,8 +44,11 @@ def apply_session_environments(
 
     run_env = (env or os.environ).copy()
     for key, value in environments.items():
+        # The tmux CLI treats a trailing semicolon as a command separator even
+        # when subprocess passes it as a separate argument.
+        tmux_value = value[:-1] + r"\;" if value.endswith(";") else value
         subprocess.run(
-            ["tmux", "set-environment", "-t", session_name, key, value],
+            ["tmux", "set-environment", "-t", session_name, key, tmux_value],
             capture_output=True,
             check=False,
             env=run_env,

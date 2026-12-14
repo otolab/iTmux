@@ -301,42 +301,35 @@ Projects:
     - side_main
 ```
 
-### 5. セッションを追加する
+### 5. ウィンドウを追加する
 
-プロジェクトに新しいtmuxセッションを追加します。
+開いているプロジェクトの tmux セッションに、新しい iTerm2 ウィンドウを追加します。
 
 ```bash
-# パターン1: プロジェクト名とセッション名を明示的に指定
-itmux add my-project my_monitoring
-
-# パターン2: セッション名を自動生成
-itmux add my-project
-# → 自動的に my-project-1, my-project-2 などが割り当てられる
-
-# パターン3: tmux セッション内で実行（プロジェクト名を自動検出）
-itmux add
-# → 現在の tmux session 名（= プロジェクト名）に新しいセッションを追加
+itmux add my-project my_monitoring  # プロジェクト名とウィンドウ名を指定
+itmux add my-project                # ウィンドウ名は自動生成
+itmux add                           # tmux 内ではプロジェクト名も自動検出
 ```
 
-**動作**:
-1. 新しいtmuxセッションを作成
-2. iTerm2ウィンドウとして開く
-3. プロジェクトに紐付け（`user.projectID` タグ付け）
-4. `config.json` に自動的に追加
+起動時にコマンドを実行するには、`--` でコマンドとその引数を区切ります。`--` より後はウィンドウ名ではなくコマンドとして扱われます。
 
-**使用例**:
 ```bash
-# プロジェクトを開いた状態で
-itmux open webapp
-
-# 作業中に新しいウィンドウが必要になった（tmux session 内で実行）
-itmux add monitoring
-# → webapp プロジェクトに monitoring セッションを追加
-
-# プロジェクトを閉じる
-itmux close
-# → monitoring セッションも含めて config.json に保存される
+itmux add my-project -- ensemble issue 123
+itmux add my-project server --launch exec -- my-server --port 8080
+itmux add --launch shell -- ./build.sh  # 現在のプロジェクト
 ```
+
+`--launch` は起動方式と終了後の動作を指定します。
+
+| 方式 | 起動方法 | 終了後 |
+|---|---|---|
+| `direct`（既定） | シェルを介さず argv を直接実行 | ペイン・ウィンドウが閉じる |
+| `exec` | ログイン対話シェルでコマンドを解決して exec で置換 | ペイン・ウィンドウが閉じる |
+| `shell` | ログイン対話シェルで実行 | ログインシェルが残る |
+
+コマンドを指定した場合、新規ペインのみ `remain-on-exit` を無効にし、上記の終了動作を優先します。既存ペインや、コマンドなしで追加するウィンドウの設定は変更しません。プロジェクトの `cwd` と `environments` は起動コマンドにも適用されます。
+
+ウィンドウはプロジェクトにタグ付けされ、tmux の状態に合わせて `config.json` に同期されます。
 
 ### 6. プロジェクト名の自動検出
 

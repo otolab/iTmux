@@ -10,6 +10,7 @@ iTmuxは、iTerm2のPython APIとtmuxのControl Modeを組み合わせて、プ�
 
 - `itmux open <project>`: プロジェクトのウィンドウセットを開く/復元
 - `itmux close <project>`: プロジェクトの状態を保存してデタッチ
+- `itmux add [project] [window] [--launch direct|exec|shell] [-- command [args...]]`: ウィンドウを追加し、必要に応じて起動コマンドを実行（[使い方](docs/USAGE.md#5-ウィンドウを追加する)）
 - `itmux list`: 管理中のプロジェクト一覧
 - `itmux config show <project>`: プロジェクト設定を表示
 - `itmux config set cwd <project> <path>`: 作業ディレクトリ（cwd）を設定

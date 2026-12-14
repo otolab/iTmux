@@ -594,13 +594,16 @@ class ProjectOrchestrator:
         return self._resolve_project_name(None)
 
     async def add(
-        self, project_name: Optional[str] = None, window_name: Optional[str] = None
+        self, project_name: Optional[str] = None, window_name: Optional[str] = None,
+        *, command: Optional[tuple[str, ...]] = None, launch: str = "direct",
     ) -> None:
         """プロジェクトに新規ウィンドウ追加.
 
         Args:
             project_name: プロジェクト名（省略時はtmux sessionから自動検出）
             window_name: ウィンドウ名（省略時は自動生成）
+            command: 起動コマンドの argv（省略時は既定シェル）
+            launch: 起動方式（direct / exec / shell）
 
         Raises:
             ProjectNotFoundError: プロジェクトが存在しない
@@ -621,7 +624,12 @@ class ProjectOrchestrator:
         if project.cwd:
             validate_cwd_path(project.cwd)
         apply_session_environments(project_name, project.environments)
-        await self.bridge.add_window(project_name, window_name, cwd=project.cwd)
+        if command is None:
+            await self.bridge.add_window(project_name, window_name, cwd=project.cwd)
+        else:
+            await self.bridge.add_window(
+                project_name, window_name, cwd=project.cwd, command=command, launch=launch
+            )
 
         # 5. 状態を同期（hookも実行されるが、確実性のため明示的に呼ぶ）
         # after-new-window hookが発火するが、タイミングによっては
