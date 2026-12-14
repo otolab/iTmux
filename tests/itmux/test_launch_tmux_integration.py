@@ -22,22 +22,23 @@ def tmux_control(tmp_path):
     binary = shutil.which("tmux")
     if not binary:
         pytest.skip("tmux is not installed")
-    socket = "itmux23-test-" + uuid.uuid4().hex
-    base = [binary, "-L", socket, "-f", "/dev/null"]
+    # macOS AF_UNIX paths are short; pytest's tmp_path can exceed the limit.
+    socket = Path("/tmp") / ("itm23-" + uuid.uuid4().hex + ".sock")
+    base = [binary, "-S", str(socket), "-f", "/dev/null"]
 
     def run(*args):
         return subprocess.run(base + list(args), capture_output=True, text=True, timeout=5)
 
-    result = run("new-session", "-d", "-s", "probe", "/bin/sleep", "60")
-    if result.returncode:
-        run("kill-server")
-        pytest.fail(result.stderr)
-    env = os.environ.copy()
-    env["PATH"] = "/usr/bin:/bin"
-    client = subprocess.Popen(base + ["-C", "attach-session", "-t", "probe"],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=env)
+    client = None
     try:
+        result = run("new-session", "-d", "-s", "probe", "/bin/sleep", "60")
+        if result.returncode:
+            pytest.fail(result.stderr)
+        env = os.environ.copy()
+        env["PATH"] = "/usr/bin:/bin"
+        client = subprocess.Popen(base + ["-C", "attach-session", "-t", "probe"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env=env)
         time.sleep(0.2)
         selector = selectors.DefaultSelector()
         selector.register(client.stdout, selectors.EVENT_READ)
@@ -46,13 +47,15 @@ def tmux_control(tmp_path):
         selector.close()
         yield base, run, client
     finally:
-        client.terminate()
-        try:
-            client.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            client.kill()
-            client.wait(timeout=2)
+        if client is not None:
+            client.terminate()
+            try:
+                client.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                client.kill()
+                client.wait(timeout=2)
         run("kill-server")
+        socket.unlink(missing_ok=True)
 
 
 def send(client, command):
@@ -159,3 +162,122 @@ def test_control_launch_and_project_environment(tmux_control, tmp_path):
                 run("kill-window", "-t", window_id)
             else:
                 assert window_id not in windows
+
+
+@pytest.mark.asyncio
+async def test_real_add_with_separate_tmux_hook_syncs(tmux_control, tmp_path):
+    """The actual add path must not wait for hooks blocked on its lock."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from itmux.config import ConfigManager
+    from itmux.iterm2.bridge import ITerm2Bridge
+    from itmux.models import WindowConfig
+    from itmux.orchestrator import ProjectOrchestrator
+
+    base, run, client = tmux_control
+    assert run("rename-window", "-t", "probe:0", "existing").returncode == 0
+    path = tmp_path / "config.json"
+    ConfigManager(path).create_project("probe", [WindowConfig(name="existing")])
+    helper = tmp_path / "hook.py"
+    helper.write_text('''
+import asyncio, subprocess, sys, traceback
+from pathlib import Path
+from itmux.config import ConfigManager
+from itmux.orchestrator import ProjectOrchestrator
+
+socket, root, mode = sys.argv[1:]
+root = Path(root)
+(root / (mode + '-started')).touch()
+class Window:
+    def __init__(self, name): self.name = name
+    async def async_get_variable(self, _): return self.name
+class WindowManager:
+    async def tag_window(self, *args): pass
+class Bridge:
+    window_manager = WindowManager()
+    async def get_tmux_connection(self, _): return object()
+    async def find_windows_by_tmux_session(self, _):
+        p = subprocess.run(['tmux', '-S', socket, 'list-windows', '-t', 'probe', '-F', '#{window_id}:#{window_index}:#{window_name}'], capture_output=True, text=True, check=True)
+        result = []
+        for line in p.stdout.splitlines():
+            wid, index, name = line.split(':', 2)
+            result.append((Window(name), wid[1:], index))
+        return result
+try:
+    obj = ProjectOrchestrator(ConfigManager(root / 'config.json'), Bridge())
+    obj._tmux_has_session = lambda _: True
+    obj._save_tmux_resurrect = lambda: None
+    asyncio.run(obj.sync('probe'))
+except BaseException:
+    (root / (mode + '-error')).write_text(traceback.format_exc())
+finally:
+    (root / (mode + '-done')).touch()
+''')
+    for event, mode in (("after-new-window", "create"), ("window-unlinked", "exit")):
+        command = shlex.join([sys.executable, str(helper), str(base[2]), str(tmp_path), mode])
+        hook = "run-shell -b " + shlex.quote(command)
+        result = run("set-hook", "-t", "probe", event, hook)
+        assert result.returncode == 0, result.stderr
+
+    async def wait_marker(name, timeout=8):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for mode in ("create", "exit"):
+                error = tmp_path / (mode + "-error")
+                if error.exists():
+                    pytest.fail(error.read_text())
+            if (tmp_path / name).exists():
+                return
+            await asyncio.sleep(.02)
+        pytest.fail(f"timed out waiting for {name}")
+
+    class Window:
+        def __init__(self, name): self.name = name
+        async def async_get_variable(self, _): return self.name
+    bridge = ITerm2Bridge(AsyncMock(), MagicMock())
+    connection = MagicMock()
+    bridge.get_tmux_connection = AsyncMock(return_value=connection)
+    bridge.window_manager.tag_window = AsyncMock()
+    created = MagicMock()
+    created.window_id = "iterm-temp"
+    created.async_activate = AsyncMock(side_effect=RuntimeError("window disappeared"))
+
+    async def create_window():
+        result = run("new-window", "-d", "-P", "-F", "#{window_id}", "-t", "probe", "-n", "temporary", "/bin/sleep", "60")
+        assert result.returncode == 0, result.stderr
+        created.current_tab = MagicMock(tmux_window_id=result.stdout.strip()[1:])
+        await wait_marker("create-started")
+        assert not (tmp_path / "create-done").exists(), "creation hook must wait for add lock"
+        return created
+
+    async def send_command(command):
+        if command.startswith("list-windows"):
+            result = run("list-windows", "-t", "probe", "-F", "#{window_id}")
+            assert result.returncode == 0, result.stderr
+            return result.stdout
+        send(client, command)
+        if "respawn-pane" in command:
+            await wait_marker("exit-started")
+            assert not (tmp_path / "exit-done").exists(), "exit hook must wait for add lock"
+        return ""
+
+    async def find_windows(_):
+        result = run("list-windows", "-t", "probe", "-F", "#{window_id}:#{window_index}:#{window_name}")
+        assert result.returncode == 0, result.stderr
+        values = []
+        for line in result.stdout.splitlines():
+            wid, index, name = line.split(":", 2)
+            values.append((Window(name), wid[1:], index))
+        return values
+
+    connection.async_create_window = AsyncMock(side_effect=create_window)
+    connection.async_send_command = AsyncMock(side_effect=send_command)
+    bridge.find_windows_by_tmux_session = AsyncMock(side_effect=find_windows)
+    orchestrator = ProjectOrchestrator(ConfigManager(path), bridge)
+    orchestrator._tmux_has_session = MagicMock(return_value=True)
+    orchestrator._save_tmux_resurrect = MagicMock()
+    with patch("itmux.orchestrator.apply_session_environments"):
+        await asyncio.wait_for(orchestrator.add("probe", "temporary", command=("/usr/bin/true",)), timeout=8)
+    await wait_marker("create-done")
+    await wait_marker("exit-done")
+    assert [w.name for w in ConfigManager(path).get_project("probe").tmux_windows] == ["existing"]

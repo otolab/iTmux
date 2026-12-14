@@ -95,6 +95,36 @@ async def test_disappeared_window_is_not_tagged_again_and_other_errors_propagate
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("listing", ["unexpected error", "@42\ninvalid", "@99\n@99", "@:bad"])
+async def test_malformed_disappearance_listing_is_not_hidden(listing):
+    bridge, connection, window = make_bridge()
+    window.async_activate.side_effect = RuntimeError("activation failed")
+    connection.async_send_command.side_effect = ["", "", listing]
+    with pytest.raises(ITerm2Error, match="Invalid tmux window listing"):
+        await bridge.add_window("p", "w", command=("true",))
+
+
+@pytest.mark.asyncio
+async def test_disappearance_query_failure_is_not_hidden():
+    bridge, connection, window = make_bridge()
+    window.async_activate.side_effect = RuntimeError("activation failed")
+    connection.async_send_command.side_effect = ["", "", RuntimeError("listing failed")]
+    with pytest.raises(ITerm2Error, match="listing failed"):
+        await bridge.add_window("p", "w", command=("true",))
+
+
+@pytest.mark.asyncio
+async def test_disappearance_uses_id_saved_before_respawn():
+    bridge, connection, window = make_bridge()
+    async def activate():
+        window.current_tab = None
+        raise RuntimeError("window disappeared")
+    window.async_activate.side_effect = activate
+    connection.async_send_command.side_effect = ["", "", "@99\n"]
+    assert await bridge.add_window("p", "w", command=("true",)) is None
+
+
+@pytest.mark.asyncio
 async def test_respawn_failure_is_not_hidden():
     bridge, connection, window = make_bridge()
     connection.async_send_command.side_effect = ["", RuntimeError("respawn failed")]

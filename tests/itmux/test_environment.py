@@ -35,6 +35,29 @@ class TestTmuxHasSession:
         assert tmux_has_session("missing") is False
 
 
+class TestStrictLaunchEnvironment:
+    def test_empty_environment_is_noop(self):
+        with patch("itmux.tmux.environment.tmux_has_session") as has_session:
+            assert apply_session_environments("project", {}, strict=True) is False
+        has_session.assert_not_called()
+
+    @patch("itmux.tmux.environment.tmux_has_session", return_value=False)
+    def test_missing_session_fails(self, _):
+        from itmux.exceptions import ITerm2Error
+        with pytest.raises(ITerm2Error, match="session unavailable"):
+            apply_session_environments("project", {"KEY": "value"}, strict=True)
+
+    @patch("itmux.tmux.environment.subprocess.run")
+    @patch("itmux.tmux.environment.tmux_has_session", return_value=True)
+    def test_set_failure_is_reported(self, _, run):
+        from itmux.exceptions import ITerm2Error
+        run.return_value = MagicMock(returncode=1, stderr=b"permission denied")
+        with pytest.raises(ITerm2Error, match="permission denied"):
+            apply_session_environments("project", {"KEY": "value"}, strict=True)
+        # The legacy caller still ignores a set-environment failure.
+        assert apply_session_environments("project", {"KEY": "value"}) is True
+
+
 class TestApplySessionEnvironments:
     """apply_session_environments()のテスト."""
 

@@ -629,22 +629,23 @@ class ProjectOrchestrator:
         # 2. iTerm2 で開いていることを確認
         await self._ensure_project_open_for_add(project_name)
 
-        # Use a fresh configuration without blocking the event loop on the lock.
+        # Command launches hold the same lock as hook syncs through creation,
+        # respawn and tagging. Background hooks do not wait for their own syncs.
         async with self.config.async_transaction() as config:
             if window_name is None:
                 window_name = self._generate_window_name(project_name, config)
             project = config.get_project(project_name)
             if project.cwd:
                 validate_cwd_path(project.cwd)
+            if command is not None:
+                apply_session_environments(project_name, project.environments, strict=True)
+                await self.bridge.add_window(
+                    project_name, window_name, cwd=project.cwd, command=command, launch=launch
+                )
 
-        # 4. 環境変数を適用してから新規ウィンドウ作成
-        apply_session_environments(project_name, project.environments)
         if command is None:
+            apply_session_environments(project_name, project.environments)
             await self.bridge.add_window(project_name, window_name, cwd=project.cwd)
-        else:
-            await self.bridge.add_window(
-                project_name, window_name, cwd=project.cwd, command=command, launch=launch
-            )
 
         # 5. 状態を同期（hookも実行されるが、確実性のため明示的に呼ぶ）
         # after-new-window hookが発火するが、タイミングによっては

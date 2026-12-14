@@ -187,30 +187,31 @@ class ITerm2Bridge:
         tmux_conn: iterm2.TmuxConnection,
         project_name: str,
         cwd: Optional[Path] = None,
-        command: Optional[tuple[str, ...]] = None,
-        launch: str = "direct",
     ) -> iterm2.Window:
         """tmux ウィンドウを作成し、対応する iTerm2 ネイティブウィンドウを返す."""
-        # Validate before creating a window; the ID is substituted after creation.
-        if command is not None:
-            launch_respawn_pane_command("0", cwd, command, launch)
         iterm_window = await tmux_conn.async_create_window()
-        if command is not None:
-            tmux_window_id = iterm_window.current_tab.tmux_window_id
-            if not tmux_window_id:
-                raise ITerm2Error("Failed to launch: tmux window id not available on new window")
-            # Only the newly created pane is changed; do this before respawn
-            # so an immediately exiting command still closes its pane.
-            target = "@" + str(tmux_window_id).lstrip("@")
-            await tmux_conn.async_send_command(
-                f"set-option -p -t {target} remain-on-exit off"
-            )
-            await tmux_conn.async_send_command(
-                launch_respawn_pane_command(str(tmux_window_id), cwd, command, launch)
-            )
-        elif cwd is not None:
+        if cwd is not None:
             await self._apply_window_cwd(tmux_conn, iterm_window, cwd)
         return iterm_window
+
+    async def _create_launch_window(
+        self, tmux_conn, project_name: str, cwd: Optional[Path],
+        command: tuple[str, ...], launch: str,
+    ) -> tuple[iterm2.Window, str]:
+        # Validate before creating a window and retain the ID even if iTerm
+        # removes its tab object immediately after respawn.
+        launch_respawn_pane_command("0", cwd, command, launch)
+        iterm_window = await self._create_tmux_window(tmux_conn, project_name)
+        raw_id = iterm_window.current_tab.tmux_window_id
+        window_id = str(raw_id).removeprefix("@")
+        if not window_id.isascii() or not window_id.isdigit():
+            raise ITerm2Error("Failed to launch: invalid tmux window id")
+        target = "@" + window_id
+        await tmux_conn.async_send_command(f"set-option -p -t {target} remain-on-exit off")
+        await tmux_conn.async_send_command(
+            launch_respawn_pane_command(window_id, cwd, command, launch)
+        )
+        return iterm_window, target
 
     async def add_window(
         self,
@@ -243,8 +244,8 @@ class ITerm2Bridge:
             if command is None:
                 iterm_window = await self._create_tmux_window(tmux_conn, project_name, cwd=cwd)
             else:
-                iterm_window = await self._create_tmux_window(
-                    tmux_conn, project_name, cwd=cwd, command=command, launch=launch
+                iterm_window, window_id = await self._create_launch_window(
+                    tmux_conn, project_name, cwd, command, launch
                 )
 
             # Respawn was accepted. Only suppress a subsequent API failure if
@@ -256,9 +257,12 @@ class ITerm2Bridge:
             except Exception:
                 if command is None:
                     raise
-                window_id = "@" + str(iterm_window.current_tab.tmux_window_id).lstrip("@")
                 windows = await tmux_conn.async_send_command("list-windows -F '#{window_id}'")
-                if window_id in windows.splitlines():
+                ids = windows.splitlines()
+                if any(not value.startswith("@") or not value[1:].isascii() or
+                       not value[1:].isdigit() for value in ids) or len(ids) != len(set(ids)):
+                    raise ITerm2Error("Invalid tmux window listing after launch")
+                if window_id in ids:
                     raise
                 return None
 

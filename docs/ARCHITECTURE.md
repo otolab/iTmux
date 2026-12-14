@@ -214,6 +214,8 @@ set-environment -g PATH "/opt/homebrew/bin:$PATH"
    # direct は直接実行、exec はログインシェルで解決後に置換、
    # shell は実行後にログインシェルを残す。
    # cwd のみのときは従来どおり respawn-pane -c -k を使用する。
+   # コマンド指定時のみ生成前から tag / 消滅確認まで設定 transaction を保持。
+   # hook は run-shell -b のため待ち合わせず、lock 解放後に明示 sync する。
    # new-window -c は iTerm ウィンドウ内タブになるため使用しない。
    await iterm_window.async_activate()  # view-mode 遷移防止
 
@@ -223,6 +225,8 @@ set-environment -g PATH "/opt/homebrew/bin:$PATH"
 6. 完了（自動同期）
    → 起動コマンドが残っている間はiTerm2ウィンドウが開く
    → tmux hookと明示的なsyncでconfig.jsonを同期する
+   # respawn 受理はコマンドの起動成功・正常終了を保証しない。
+   # hook の lock timeout に再試行はなく、API / 一覧取得失敗は報告する。
 ```
 
 ### Sync操作（tmux → config.json）
