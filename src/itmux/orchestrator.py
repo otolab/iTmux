@@ -15,7 +15,7 @@ from .exceptions import (
     ProjectNotOpenReason,
 )
 from .tmux.environment import apply_session_environments
-from .tmux.cwd import validate_cwd_path
+from .tmux.cwd import validate_cwd_path, validate_launch_command
 
 
 class ProjectOrchestrator:
@@ -608,35 +608,48 @@ class ProjectOrchestrator:
         return self._resolve_project_name(None)
 
     async def add(
-        self, project_name: Optional[str] = None, window_name: Optional[str] = None
+        self, project_name: Optional[str] = None, window_name: Optional[str] = None,
+        *, command: Optional[tuple[str, ...]] = None, launch: str = "direct",
     ) -> None:
         """プロジェクトに新規ウィンドウ追加.
 
         Args:
             project_name: プロジェクト名（省略時はtmux sessionから自動検出）
             window_name: ウィンドウ名（省略時は自動生成）
+            command: 起動コマンドの argv（省略時は既定シェル）
+            launch: 起動方式（direct / exec / shell）
 
         Raises:
             ProjectNotFoundError: プロジェクトが存在しない
             ProjectNotOpenError: プロジェクトが iTerm2 で開いていない
         """
+        # Reject invalid launch input before acquiring a connection or changing state.
+        if command is not None:
+            validate_launch_command(command, launch)
+
         # 1. プロジェクト名決定
         project_name = self._resolve_project_name(project_name)
 
         # 2. iTerm2 で開いていることを確認
         await self._ensure_project_open_for_add(project_name)
 
-        # Use a fresh configuration without blocking the event loop on the lock.
+        # Command launches hold the same lock as hook syncs through creation,
+        # respawn and tagging. Background hooks do not wait for their own syncs.
         async with self.config.async_transaction() as config:
             if window_name is None:
                 window_name = self._generate_window_name(project_name, config)
             project = config.get_project(project_name)
             if project.cwd:
                 validate_cwd_path(project.cwd)
+            if command is not None:
+                apply_session_environments(project_name, project.environments, strict=True)
+                await self.bridge.add_window(
+                    project_name, window_name, cwd=project.cwd, command=command, launch=launch
+                )
 
-        # 4. 環境変数を適用してから新規ウィンドウ作成
-        apply_session_environments(project_name, project.environments)
-        await self.bridge.add_window(project_name, window_name, cwd=project.cwd)
+        if command is None:
+            apply_session_environments(project_name, project.environments)
+            await self.bridge.add_window(project_name, window_name, cwd=project.cwd)
 
         # 5. 状態を同期（hookも実行されるが、確実性のため明示的に呼ぶ）
         # after-new-window hookが発火するが、タイミングによっては

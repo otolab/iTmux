@@ -8,7 +8,7 @@ import iterm2
 
 from ..models import WindowSize, WindowConfig
 from ..exceptions import ITerm2Error
-from ..tmux.cwd import cwd_respawn_pane_command
+from ..tmux.cwd import cwd_respawn_pane_command, launch_respawn_pane_command
 from ..tmux.session_manager import SessionManager
 from ..tmux.hook_manager import HookManager
 from .window_manager import WindowManager
@@ -194,21 +194,44 @@ class ITerm2Bridge:
             await self._apply_window_cwd(tmux_conn, iterm_window, cwd)
         return iterm_window
 
+    async def _create_launch_window(
+        self, tmux_conn, project_name: str, cwd: Optional[Path],
+        command: tuple[str, ...], launch: str,
+    ) -> tuple[iterm2.Window, str]:
+        # Validate before creating a window and retain the ID even if iTerm
+        # removes its tab object immediately after respawn.
+        launch_respawn_pane_command("0", cwd, command, launch)
+        iterm_window = await self._create_tmux_window(tmux_conn, project_name)
+        raw_id = iterm_window.current_tab.tmux_window_id
+        window_id = str(raw_id).removeprefix("@")
+        if not window_id.isascii() or not window_id.isdigit():
+            raise ITerm2Error("Failed to launch: invalid tmux window id")
+        target = "@" + window_id
+        await tmux_conn.async_send_command(f"set-option -p -t {target} remain-on-exit off")
+        await tmux_conn.async_send_command(
+            launch_respawn_pane_command(window_id, cwd, command, launch)
+        )
+        return iterm_window, target
+
     async def add_window(
         self,
         project_name: str,
         window_name: str,
         cwd: Optional[Path] = None,
-    ) -> str:
+        command: Optional[tuple[str, ...]] = None,
+        launch: str = "direct",
+    ) -> Optional[str]:
         """既存プロジェクトに新しいウィンドウを追加.
 
         Args:
             project_name: プロジェクト名
             window_name: ウィンドウ名
             cwd: 新規ウィンドウの作業ディレクトリ
+            command: 起動コマンドの argv。省略時は従来のシェルを起動する
+            launch: 起動方式（direct / exec / shell）
 
         Returns:
-            str: 作成されたiTerm2ウィンドウID
+            Optional[str]: iTerm2ウィンドウID。起動後に消滅した場合はNone
 
         Raises:
             ITerm2Error: ウィンドウ作成に失敗
@@ -218,18 +241,30 @@ class ITerm2Bridge:
             tmux_conn = await self.get_tmux_connection(project_name)
 
             # 新しいウィンドウを作成（openと同じ方法）
-            iterm_window = await self._create_tmux_window(
-                tmux_conn, project_name, cwd=cwd
-            )
+            if command is None:
+                iterm_window = await self._create_tmux_window(tmux_conn, project_name, cwd=cwd)
+            else:
+                iterm_window, window_id = await self._create_launch_window(
+                    tmux_conn, project_name, cwd, command, launch
+                )
 
-            # フロー制御（%pause）によるview-mode遷移を防ぐため、
-            # ウィンドウ作成直後にアクティブ化してPaused状態から復帰させる
-            # 参考: docs/ideas/Tmuxウィンドウがview-modeに入る現象.md 6.2節
-            await asyncio.sleep(0.05)
-            await iterm_window.async_activate()
-
-            # iTerm2ウィンドウにタグ付け（user.window_nameにIDを設定）
-            await self.window_manager.tag_window(iterm_window, project_name, window_name)
+            # Respawn was accepted. Only suppress a subsequent API failure if
+            # tmux confirms that this newly created window has disappeared.
+            try:
+                await asyncio.sleep(0.05)
+                await iterm_window.async_activate()
+                await self.window_manager.tag_window(iterm_window, project_name, window_name)
+            except Exception:
+                if command is None:
+                    raise
+                windows = await tmux_conn.async_send_command("list-windows -F '#{window_id}'")
+                ids = windows.splitlines()
+                if any(not value.startswith("@") or not value[1:].isascii() or
+                       not value[1:].isdigit() for value in ids) or len(ids) != len(set(ids)):
+                    raise ITerm2Error("Invalid tmux window listing after launch")
+                if window_id in ids:
+                    raise
+                return None
 
             return iterm_window.window_id
 
