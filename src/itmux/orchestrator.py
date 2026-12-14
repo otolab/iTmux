@@ -39,12 +39,21 @@ class ProjectOrchestrator:
         Returns:
             bool: セッションが存在すればTrue
         """
+        env = os.environ.copy()
+        env["LC_ALL"] = "C"
         result = subprocess.run(
             ["tmux", "has-session", "-t", session_name],
-            capture_output=True,
-            env=os.environ.copy()
+            capture_output=True, text=True, env=env,
         )
-        return result.returncode == 0
+        if result.returncode == 0:
+            return True
+        error = result.stderr.strip()
+        if (error.startswith("can't find session:") or
+                error.startswith("no server running on ") or
+                (error.startswith("error connecting to ") and
+                 error.endswith("(No such file or directory)"))):
+            return False
+        raise ITerm2Error(f"Failed to check tmux session: {error or 'unknown error'}")
 
     _SYNC_EPHEMERAL_PROJECT_FIELDS = frozenset({"name", "tmux_windows"})
 
@@ -67,12 +76,12 @@ class ProjectOrchestrator:
         """tmux セッション不在時にプロジェクトを削除すべきか判定する."""
         return not self._has_user_defined_project_metadata(project)
 
-    def _handle_session_absent_on_sync(self, project_name: str) -> None:
+    def _handle_session_absent_on_sync(self, project_name: str, config) -> None:
         """tmux セッション不在時の sync 処理（削除または tmux_windows クリア）."""
         import sys
 
         try:
-            project = self.config.get_project(project_name)
+            project = config.get_project(project_name)
         except ProjectNotFoundError:
             return
 
@@ -81,13 +90,13 @@ class ProjectOrchestrator:
                 f"[sync] Session not found, deleting project: {project_name}",
                 file=sys.stderr,
             )
-            self.config.delete_project(project_name)
+            config.delete_project(project_name)
         else:
             print(
                 f"[sync] Session not found, preserving user metadata: {project_name}",
                 file=sys.stderr,
             )
-            self.config.update_project(project_name, [])
+            config.update_project(project_name, [])
 
     async def _sync_windows_from_tmux_session(self, project_name: str) -> list[WindowConfig]:
         """tmuxセッションのウィンドウ一覧を取得し、タグ付けしてconfig用リストを返す.
@@ -106,8 +115,7 @@ class ProjectOrchestrator:
         try:
             tmux_conn = await self.bridge.get_tmux_connection(project_name)
         except Exception as e:
-            print(f"[sync] TmuxConnection not found: {e}", file=sys.stderr)
-            return []
+            raise ITerm2Error(f"Failed to get tmux connection for sync: {e}") from e
 
         # セッションに属するウィンドウを検出（共通ヘルパー使用）
         matched_windows = await self.bridge.find_windows_by_tmux_session(tmux_conn)
@@ -195,11 +203,12 @@ class ProjectOrchestrator:
 
         has_tmux = self._tmux_has_session(project_name)
 
-        try:
-            self.config.get_project(project_name)
-            has_config = True
-        except ProjectNotFoundError:
-            has_config = False
+        async with self.config.async_transaction() as config:
+            try:
+                config.get_project(project_name)
+                has_config = True
+            except ProjectNotFoundError:
+                has_config = False
 
         if has_tmux:
             reason = ProjectNotOpenReason.TMUX_DETACHED
@@ -210,7 +219,7 @@ class ProjectOrchestrator:
 
         raise ProjectNotOpenError(project_name, reason)
 
-    def _generate_window_name(self, project_name: str) -> str:
+    def _generate_window_name(self, project_name: str, config=None) -> str:
         """ウィンドウ名を自動生成.
 
         Args:
@@ -219,7 +228,7 @@ class ProjectOrchestrator:
         Returns:
             str: 生成されたウィンドウ名（例: "window-1", "window-2"）
         """
-        project = self.config.get_project(project_name)
+        project = (config or self.config).get_project(project_name)
         existing_windows = {w.name for w in project.tmux_windows}
 
         counter = 1
@@ -320,9 +329,18 @@ class ProjectOrchestrator:
                     }
                 }
         """
+        return self._list_projects(self.config)
+
+    async def list_async(self) -> dict:
+        """Read the project list without blocking the event loop on the lock."""
+        async with self.config.async_transaction() as config:
+            return self._list_projects(config)
+
+    @staticmethod
+    def _list_projects(config) -> dict:
         result = {}
-        for project_name in self.config.list_projects():
-            project = self.config.get_project(project_name)
+        for project_name in config.list_projects():
+            project = config.get_project(project_name)
             result[project_name] = {
                 "windows": [w.name for w in project.tmux_windows],
                 "count": len(project.tmux_windows),
@@ -390,42 +408,37 @@ class ProjectOrchestrator:
         if not self._is_tmux_running():
             self._restore_tmux_sessions()
 
-        # 1. プロジェクト設定取得（存在しない場合は作成）
-        try:
-            project = self.config.get_project(project_name)
-        except ProjectNotFoundError:
-            # プロジェクトが存在しない → 空のプロジェクトを作成
-            self.config.create_project(project_name, windows=[])
-            project = self.config.get_project(project_name)
+        # Keep sync/hooks out until the configuration and the opened state agree.
+        async with self.config.async_transaction() as config:
+            try:
+                project = config.get_project(project_name)
+            except ProjectNotFoundError:
+                config.create_project(project_name, windows=[])
+                project = config.get_project(project_name)
 
-        if project.cwd:
-            validate_cwd_path(project.cwd)
+            if project.cwd:
+                validate_cwd_path(project.cwd)
 
-        # 2. 既存のiTerm2ウィンドウを検索（既に開いているwindowを特定）
-        existing_windows = await self.bridge.find_windows_by_project(project_name)
-        existing_window_names = set()
-        for window in existing_windows:
-            window_name = await window.async_get_variable("user.window_name")
-            if window_name:
-                existing_window_names.add(window_name)
+            existing_windows = await self.bridge.find_windows_by_project(project_name)
+            existing_window_names = set()
+            for window in existing_windows:
+                window_name = await window.async_get_variable("user.window_name")
+                if window_name:
+                    existing_window_names.add(window_name)
 
-        # 3. まだ開かれていないwindowだけを開く（差分のみ）
-        windows_to_open = [
-            w for w in project.tmux_windows
-            if w.name not in existing_window_names
-        ]
-
-        # windows_to_openが空でも、プロジェクトのウィンドウが0個かつcreate_default=Trueなら開く
-        if windows_to_open or (not project.tmux_windows and create_default):
-            await self.bridge.open_project_windows(
-                project_name,
-                windows_to_open,
-                project.environments,
-                cwd=project.cwd,
-            )
-        elif project.environments:
-            # 全ウィンドウが既に開いている場合（resurrect 後の再適用など）
-            apply_session_environments(project_name, project.environments)
+            windows_to_open = [
+                w for w in project.tmux_windows
+                if w.name not in existing_window_names
+            ]
+            if windows_to_open or (not project.tmux_windows and create_default):
+                await self.bridge.open_project_windows(
+                    project_name,
+                    windows_to_open,
+                    project.environments,
+                    cwd=project.cwd,
+                )
+            elif project.environments:
+                apply_session_environments(project_name, project.environments)
 
         # 4. hookを設定（自動同期を有効化）
         # セッションスコープのhook（after-new-window等）は上書きされるため、
@@ -480,6 +493,10 @@ class ProjectOrchestrator:
         print(f"[save] END", file=sys.stderr)
 
     async def _sync_all_projects(self) -> None:
+        async with self.config.async_transaction() as config:
+            await self._sync_all_projects_locked(config)
+
+    async def _sync_all_projects_locked(self, config) -> None:
         """全プロジェクトの整合性をチェック（session-closed hookから呼ばれる）.
 
         セッションが存在しないプロジェクトは、ユーザー設定が残っていれば
@@ -488,14 +505,15 @@ class ProjectOrchestrator:
         import sys
         print(f"[sync] Checking all projects", file=sys.stderr)
 
-        for proj_name in self.config.list_projects():
+        for proj_name in config.list_projects():
             if not self._tmux_has_session(proj_name):
-                try:
-                    self._handle_session_absent_on_sync(proj_name)
-                except Exception:
-                    pass
+                self._handle_session_absent_on_sync(proj_name, config)
 
     async def _sync_single_project(self, project_name: Optional[str] = None) -> None:
+        async with self.config.async_transaction() as config:
+            await self._sync_single_project_locked(project_name, config)
+
+    async def _sync_single_project_locked(self, project_name: Optional[str], config) -> None:
         """単一プロジェクトの状態を同期（tmuxセッション → config.json）.
 
         tmux セッションが存在しない場合、ユーザー設定が残っていれば
@@ -516,11 +534,7 @@ class ProjectOrchestrator:
 
         # 2. tmuxセッションが存在するかチェック
         if not self._tmux_has_session(project_name):
-            try:
-                self._handle_session_absent_on_sync(project_name)
-            except Exception:
-                # プロジェクトが既に存在しない場合は無視
-                pass
+            self._handle_session_absent_on_sync(project_name, config)
             return
 
         # 3. tmuxセッションのウィンドウを取得し、iTerm2ウィンドウにタグ付け
@@ -531,12 +545,12 @@ class ProjectOrchestrator:
         # 4. 設定を更新
         if windows_config:
             try:
-                self.config.update_project(project_name, windows_config)
+                config.update_project(project_name, windows_config)
                 print(f"[sync] Config updated", file=sys.stderr)
             except ProjectNotFoundError:
                 # プロジェクトが存在しない場合は作成してから更新
                 print(f"[sync] Project not found, creating", file=sys.stderr)
-                self.config.create_project(project_name, windows_config)
+                config.create_project(project_name, windows_config)
                 print(f"[sync] Project created", file=sys.stderr)
 
     async def close(self, project_name: Optional[str] = None) -> None:
@@ -612,14 +626,15 @@ class ProjectOrchestrator:
         # 2. iTerm2 で開いていることを確認
         await self._ensure_project_open_for_add(project_name)
 
-        # 3. ウィンドウ名決定
-        if window_name is None:
-            window_name = self._generate_window_name(project_name)
+        # Use a fresh configuration without blocking the event loop on the lock.
+        async with self.config.async_transaction() as config:
+            if window_name is None:
+                window_name = self._generate_window_name(project_name, config)
+            project = config.get_project(project_name)
+            if project.cwd:
+                validate_cwd_path(project.cwd)
 
         # 4. 環境変数を適用してから新規ウィンドウ作成
-        project = self.config.get_project(project_name)
-        if project.cwd:
-            validate_cwd_path(project.cwd)
         apply_session_environments(project_name, project.environments)
         await self.bridge.add_window(project_name, window_name, cwd=project.cwd)
 

@@ -66,8 +66,7 @@ class TestConfigManager:
         config_path = tmp_path / "nested" / "dir" / "config.json"
         manager = ConfigManager(config_path)
 
-        config = Config()
-        manager.save(config)
+        manager.create_project("my-project")
 
         assert config_path.exists()
         assert config_path.parent.exists()
@@ -90,8 +89,8 @@ class TestConfigManager:
             }
         )
 
-        # 保存
-        manager.save(original)
+        # transaction API で保存
+        manager.create_project("my-project", original.projects["my-project"].tmux_windows)
 
         # 読み込み
         loaded = manager.load()
@@ -204,33 +203,18 @@ class TestConfigManager:
         with pytest.raises(ProjectNotFoundError):
             manager.add_window("nonexistent", WindowConfig(name="window"))
 
-    def test_save_without_load_raises_error(self, temp_config_file):
-        """load前のsave（引数なし）はエラー."""
+    def test_unconditional_whole_config_save_is_not_exposed(self, temp_config_file):
         manager = ConfigManager(temp_config_file)
+        assert not hasattr(manager, "save")
 
-        with pytest.raises(ConfigError, match="No config to save"):
-            manager.save()
-
-    def test_save_with_explicit_config(self, temp_config_file):
-        """明示的なconfig指定での保存."""
+    def test_transaction_commits_multiple_changes(self, temp_config_file):
         manager = ConfigManager(temp_config_file)
-
-        config = Config(
-            projects={
-                "my-project": ProjectConfig(
-                    name="my-project", tmux_windows=[WindowConfig(name="w1")]
-                )
-            }
-        )
-
-        manager.save(config)
-
-        # 確認
+        with manager.transaction() as tx:
+            tx.create_project("my-project")
+            tx.add_window("my-project", WindowConfig(name="w1"))
         with open(temp_config_file) as f:
             data = json.load(f)
-
-        assert "my-project" in data["projects"]
-        assert "tmux_windows" in data["projects"]["my-project"]
+        assert data["projects"]["my-project"]["tmux_windows"][0]["name"] == "w1"
 
     def test_set_project_cwd(self, temp_config_file, sample_config_data, tmp_path):
         """cwd 設定."""

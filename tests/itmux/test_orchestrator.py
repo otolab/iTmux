@@ -30,15 +30,14 @@ class TestHelpers:
         assert result is True
         mock_subprocess.assert_called_once_with(
             ["tmux", "has-session", "-t", "test-session"],
-            capture_output=True,
-            env=os.environ.copy()
+            capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"},
         )
 
     def test_tmux_has_session_not_exists(
         self, mock_config_manager, mock_iterm2_bridge, mock_subprocess
     ):
         """セッションが存在しない場合False."""
-        mock_subprocess.return_value = MagicMock(returncode=1)
+        mock_subprocess.return_value = MagicMock(returncode=1, stderr="can't find session: nonexistent")
 
         orchestrator = ProjectOrchestrator(mock_config_manager, mock_iterm2_bridge)
         result = orchestrator._tmux_has_session("nonexistent")
@@ -46,9 +45,29 @@ class TestHelpers:
         assert result is False
         mock_subprocess.assert_called_once_with(
             ["tmux", "has-session", "-t", "nonexistent"],
-            capture_output=True,
-            env=os.environ.copy()
+            capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"},
         )
+
+    @pytest.mark.parametrize("stderr", ["permission denied", "connection refused", "unexpected error"])
+    def test_tmux_has_session_errors_are_not_absence(
+        self, mock_config_manager, mock_iterm2_bridge, mock_subprocess, stderr
+    ):
+        mock_subprocess.return_value = MagicMock(returncode=1, stderr=stderr)
+        orchestrator = ProjectOrchestrator(mock_config_manager, mock_iterm2_bridge)
+        with pytest.raises(ITerm2Error, match="Failed to check tmux session"):
+            orchestrator._tmux_has_session("project")
+
+    @pytest.mark.parametrize("stderr", [
+        "can't find session: project",
+        "no server running on /tmp/socket",
+        "error connecting to /tmp/socket (No such file or directory)",
+    ])
+    def test_tmux_has_session_recognizes_confirmed_absence(
+        self, mock_config_manager, mock_iterm2_bridge, mock_subprocess, stderr
+    ):
+        mock_subprocess.return_value = MagicMock(returncode=1, stderr=stderr)
+        orchestrator = ProjectOrchestrator(mock_config_manager, mock_iterm2_bridge)
+        assert orchestrator._tmux_has_session("project") is False
 
     def test_generate_window_name_first(
         self, mock_config_manager, mock_iterm2_bridge
@@ -389,7 +408,7 @@ class TestAdd:
         mock_iterm2_bridge.get_tmux_connection.side_effect = ITerm2Error(
             "TmuxConnection not found for project: iTmux"
         )
-        mock_subprocess.return_value = MagicMock(returncode=1)
+        mock_subprocess.return_value = MagicMock(returncode=1, stderr="can't find session: iTmux")
         mock_config_manager.get_project.return_value = ProjectConfig(
             name="iTmux",
             tmux_windows=[WindowConfig(name="window-1")],
@@ -437,7 +456,7 @@ class TestAdd:
         mock_iterm2_bridge.get_tmux_connection.side_effect = ITerm2Error(
             "TmuxConnection not found for project: iTmux"
         )
-        mock_subprocess.return_value = MagicMock(returncode=1)
+        mock_subprocess.return_value = MagicMock(returncode=1, stderr="can't find session: iTmux")
         mock_config_manager.get_project.side_effect = ProjectNotFoundError(
             "Project 'iTmux' not found"
         )
@@ -460,7 +479,7 @@ class TestSyncDataProtection:
         return ProjectOrchestrator(mock_config_manager, mock_iterm2_bridge)
 
     def _no_session(self, mock_subprocess):
-        mock_subprocess.return_value = MagicMock(returncode=1)
+        mock_subprocess.return_value = MagicMock(returncode=1, stderr="can't find session: proj")
 
     def test_should_delete_window_only_project(
         self, mock_config_manager, mock_iterm2_bridge

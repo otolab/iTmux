@@ -262,10 +262,13 @@ class ITerm2Bridge:
         tmux_windows = {}
         for line in lines:
             parts = line.split(':')
-            if len(parts) >= 2:
-                window_index = parts[0]
-                tmux_window_id = parts[1].lstrip('@')
-                tmux_windows[tmux_window_id] = window_index
+            if (len(parts) != 2 or not parts[0].isdigit() or
+                    not parts[1].startswith('@') or not parts[1][1:].isdigit()):
+                raise ITerm2Error(f"Invalid tmux window listing: {line!r}")
+            window_index, tmux_window_id = parts[0], parts[1][1:]
+            if tmux_window_id in tmux_windows:
+                raise ITerm2Error(f"Duplicate tmux window ID: @{tmux_window_id}")
+            tmux_windows[tmux_window_id] = window_index
 
         # TmuxConnectionのIDを取得（セッションを特定するため）
         tmux_connection_id = tmux_conn.connection_id
