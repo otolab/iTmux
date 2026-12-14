@@ -50,6 +50,20 @@ async def test_sync_after_disappearance_does_not_register_gone_window(mock_confi
 
 
 @pytest.mark.asyncio
+async def test_invalid_exec_command_has_no_side_effects(mock_config_manager, mock_iterm2_bridge):
+    orchestrator = ProjectOrchestrator(mock_config_manager, mock_iterm2_bridge)
+    orchestrator._ensure_project_open_for_add = AsyncMock()
+    orchestrator.sync = AsyncMock()
+    with patch("itmux.orchestrator.apply_session_environments") as apply:
+        with pytest.raises(ValueError, match="use ./-tool or an absolute path"):
+            await orchestrator.add("project", "window", command=("-tool", "-arg"), launch="exec")
+    orchestrator._ensure_project_open_for_add.assert_not_awaited()
+    apply.assert_not_called()
+    mock_iterm2_bridge.add_window.assert_not_awaited()
+    orchestrator.sync.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_launch_environment_failure_aborts_creation_and_releases_lock(tmp_path):
     path = tmp_path / "config.json"
     manager = ConfigManager(path)

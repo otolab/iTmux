@@ -15,7 +15,7 @@ from .exceptions import (
     ProjectNotOpenReason,
 )
 from .tmux.environment import apply_session_environments
-from .tmux.cwd import validate_cwd_path
+from .tmux.cwd import validate_cwd_path, validate_launch_command
 
 
 class ProjectOrchestrator:
@@ -623,6 +623,10 @@ class ProjectOrchestrator:
             ProjectNotFoundError: プロジェクトが存在しない
             ProjectNotOpenError: プロジェクトが iTerm2 で開いていない
         """
+        # Reject invalid launch input before acquiring a connection or changing state.
+        if command is not None:
+            validate_launch_command(command, launch)
+
         # 1. プロジェクト名決定
         project_name = self._resolve_project_name(project_name)
 

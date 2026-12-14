@@ -39,12 +39,21 @@ def _tmux_quote(value: str) -> str:
     return f'"{escaped}"'
 
 
+def validate_launch_command(command: tuple[str, ...], launch: str) -> None:
+    """Reject ambiguous exec command names before any launch side effects."""
+    if not command or not command[0]:
+        raise ValueError("A non-empty launch command is required")
+    if launch == "exec" and command[0].startswith("-"):
+        raise ValueError(
+            "exec launch command must not start with '-'; use ./-tool or an absolute path"
+        )
+
+
 def launch_respawn_pane_command(
     tmux_window_id: str, cwd: Optional[Path], command: tuple[str, ...], launch: str
 ) -> str:
     """Build a respawn command preserving argv through the tmux parser."""
-    if not command or not command[0]:
-        raise ValueError("A non-empty launch command is required")
+    validate_launch_command(command, launch)
     if launch == "direct":
         if len(command) == 1:
             python = sys.executable
@@ -54,7 +63,11 @@ def launch_respawn_pane_command(
         else:
             argv = list(command)
     elif launch in ("exec", "shell"):
-        shell_command = shlex.join(command)
+        # The first word must not be parsed as an assignment or reserved word.
+        # shlex.quote deliberately leaves strings such as 'if' and 'a=b' bare.
+        shell_command = "'" + command[0].replace("'", "'\"'\"'") + "'"
+        if len(command) > 1:
+            shell_command += " " + shlex.join(command[1:])
         if launch == "exec":
             shell_command = "exec " + shell_command
         else:

@@ -36,10 +36,43 @@ def test_cli_rejects_invalid_inputs_before_connecting(args):
     connect.assert_not_called()
 
 
+def test_exec_rejects_dash_command_before_connecting():
+    with patch("itmux.cli.get_orchestrator", AsyncMock()) as connect:
+        result = CliRunner().invoke(main, ["add", "--launch", "exec", "--", "-tool", "-arg"])
+    assert result.exit_code == 2
+    assert "./-tool" in result.output and "absolute path" in result.output
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["direct", "shell"])
+def test_dash_command_is_allowed_in_other_modes(mode):
+    orchestrator = AsyncMock()
+    with patch("itmux.cli.get_orchestrator", AsyncMock(return_value=orchestrator)):
+        result = CliRunner().invoke(main, ["add", "--launch", mode, "--", "-tool", "-arg"])
+    assert result.exit_code == 0, result.output
+    orchestrator.add.assert_awaited_once_with(None, None, command=("-tool", "-arg"), launch=mode)
+    assert launch_respawn_pane_command("1", None, ("-tool", "-arg"), mode)
+
+
+@pytest.mark.parametrize("command", [("./-tool", "-arg"), ("/tmp/-tool", "-arg"), ("tool", "-arg")])
+def test_exec_accepts_paths_and_dash_arguments(command):
+    orchestrator = AsyncMock()
+    with patch("itmux.cli.get_orchestrator", AsyncMock(return_value=orchestrator)):
+        result = CliRunner().invoke(main, ["add", "--launch", "exec", "--", *command])
+    assert result.exit_code == 0, result.output
+    orchestrator.add.assert_awaited_once_with(None, None, command=command, launch="exec")
+    assert launch_respawn_pane_command("1", None, command, "exec")
+
+
+def test_builder_rejects_dash_exec_command():
+    with pytest.raises(ValueError, match="use ./-tool or an absolute path"):
+        launch_respawn_pane_command("1", None, ("-tool",), "exec")
+
+
 def test_help_describes_modes_and_exit_behavior():
     result = CliRunner().invoke(main, ["add", "--help"])
     assert result.exit_code == 0
-    for text in ("direct", "exec", "shell", "closes on exit", "leaves a login shell"):
+    for text in ("direct", "exec", "shell", "closes on exit", "leaves a login shell", "./-tool", "absolute path"):
         assert text in result.output
 
 
@@ -59,6 +92,15 @@ def make_bridge():
     bridge.get_tmux_connection = AsyncMock(return_value=connection)
     bridge.window_manager.tag_window = AsyncMock()
     return bridge, connection, window
+
+
+@pytest.mark.asyncio
+async def test_bridge_rejects_invalid_exec_before_window_creation():
+    bridge, connection, _ = make_bridge()
+    with pytest.raises(ITerm2Error, match="./-tool"):
+        await bridge.add_window("p", "w", command=("-tool",), launch="exec")
+    connection.async_create_window.assert_not_awaited()
+    connection.async_send_command.assert_not_awaited()
 
 
 @pytest.mark.asyncio

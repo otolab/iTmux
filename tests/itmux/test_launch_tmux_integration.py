@@ -110,21 +110,30 @@ def test_control_launch_and_project_environment(tmux_control, tmp_path):
         "'env':os.environ['PROBE_VALUE'],'path':os.environ['PATH']}, f)\n"
     )
     target.chmod(0o755)
+    keyword = helper_dir / "if"
+    keyword.write_text(target.read_text())
+    keyword.chmod(0o755)
     command_path = str(helper_dir) + ":/usr/bin:/bin"
+    shellrc = tmp_path / "shellrc"
+    shellrc.write_text('export PATH="$LAUNCH_PATH"\n')
     env = os.environ.copy()
     env["PATH"] = str(wrapper_dir) + ":/usr/bin:/bin"
     env.pop("TMUX", None)
     cwd = tmp_path / "cwd $ #;"
     cwd.mkdir()
-    special = ["", "space here", "a'b", 'a"b', "$HOME", "#hash", "semi;", "slash\\", "newline\nx", "tab\tx"]
+    dash_program = cwd / "-tool"
+    dash_program.write_text(target.read_text())
+    dash_program.chmod(0o755)
+    special = ["", "-arg", "space here", "a'b", 'a"b', "$HOME", "#hash", "semi;", "slash\\", "newline\nx", "tab\tx"]
 
     for inherited in ("on", "failed"):
         assert run("set-option", "-gw", "remain-on-exit", inherited).returncode == 0
-        for mode in ("single", "direct", "exec", "shell"):
+        for mode in ("single", "direct", "exec", "shell", "exec_if", "shell_if", "exec_relative", "exec_absolute"):
             output = tmp_path / f"{inherited}-{mode}.json"
             apply_session_environments("probe", {
                 "PATH": command_path, "PROBE_VALUE": "back\\;", "PROBE_OUT": str(output),
                 "SHELL": "/bin/sh", "HOME": str(tmp_path),
+                "ENV": str(shellrc), "LAUNCH_PATH": command_path,
             }, env=env)
             actual = run("show-environment", "-t", "probe", "PROBE_VALUE")
             assert actual.stdout.strip() == "PROBE_VALUE=back\\;"
@@ -139,8 +148,16 @@ def test_control_launch_and_project_environment(tmux_control, tmp_path):
                 launch = "direct"
                 expected = []
             else:
-                argv = (str(target), *special)
-                launch = mode
+                launch = mode.split("_", 1)[0]
+                if mode.endswith("_if"):
+                    program = "if"
+                elif mode == "exec_relative":
+                    program = "./-tool"
+                elif mode == "exec_absolute":
+                    program = str(dash_program)
+                else:
+                    program = "equal=name"
+                argv = (program, *special)
                 expected = special
             send(client, launch_respawn_pane_command(window_id, cwd, argv, launch))
             record = wait_json(output)
@@ -152,10 +169,10 @@ def test_control_launch_and_project_environment(tmux_control, tmp_path):
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 windows = run("list-windows", "-t", "probe", "-F", "#{window_id}").stdout.splitlines()
-                if mode == "shell" or window_id not in windows:
+                if mode.startswith("shell") or window_id not in windows:
                     break
                 time.sleep(0.05)
-            if mode == "shell":
+            if mode.startswith("shell"):
                 assert window_id in windows
                 state = run("display-message", "-p", "-t", window_id, "#{pane_dead}")
                 assert state.stdout.strip() == "0"

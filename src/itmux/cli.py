@@ -10,6 +10,7 @@ from pathlib import Path
 from .config import ConfigManager, DEFAULT_CONFIG_PATH
 from .orchestrator import ProjectOrchestrator
 from .iterm2 import ITerm2Bridge
+from .tmux.cwd import validate_launch_command
 from .exceptions import (
     ProjectNotFoundError,
     ProjectNotOpenError,
@@ -202,12 +203,18 @@ class AddCommand(click.Command):
     help=("Launch mode: direct executes argv without a shell and closes on exit; "
           "exec resolves in a login interactive shell and closes on exit; "
           "shell runs in a login interactive shell and leaves a login shell on exit. "
+          "For exec, command names cannot start with '-'; use ./-tool or an absolute path. "
           "For a startup command, remain-on-exit is disabled on the new pane."),
 )
 @click.pass_context
 def add(ctx: click.Context, project: str | None, window: str | None, launch: str):
     """Add a window. Use -- COMMAND [ARGS...] to run a startup command."""
     command = ctx.meta.get("add_command")
+    if command is not None:
+        try:
+            validate_launch_command(command, launch)
+        except ValueError as e:
+            raise click.UsageError(str(e), ctx) from e
 
     async def _add():
         orchestrator = await get_orchestrator()
